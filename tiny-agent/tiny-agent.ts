@@ -39,6 +39,9 @@ type OpenAIResponse = {
 
 const OPENAI_API_KEY = process.env.OPENAI_API_KEY;
 const MODEL = process.env.OPENAI_MODEL ?? "gpt-5";
+const WORKSHOP_TIMEZONE = process.env.WORKSHOP_TIMEZONE ?? "Europe/Helsinki";
+const WORKSHOP_START_HOUR = parseStartHour(process.env.WORKSHOP_START_HOUR);
+const WORKSHOP_DURATION_MINUTES = 180;
 
 if (!OPENAI_API_KEY) {
   throw new Error("Missing OPENAI_API_KEY");
@@ -46,7 +49,7 @@ if (!OPENAI_API_KEY) {
 
 const userQuestion =
   process.argv.slice(2).join(" ") ||
-  "It's minute 14 of the workshop. What should we focus on now?";
+  "What phase of the workshop are we in right now?";
 
 const tools = [
   {
@@ -67,6 +70,18 @@ const tools = [
     },
     strict: true,
   },
+  {
+    type: "function",
+    name: "get_current_workshop_stage",
+    description:
+      "Return the current workshop stage based on the configured timezone and workshop start hour.",
+    parameters: {
+      type: "object",
+      properties: {},
+      additionalProperties: false,
+    },
+    strict: true,
+  },
 ];
 
 const instructions = `
@@ -74,6 +89,12 @@ You are a concise workshop assistant.
 
 When the user asks what should happen at a given minute of the workshop,
 you must call get_workshop_stage before answering.
+
+When the user asks about the current phase or "what should we do now",
+you must call get_current_workshop_stage before answering.
+
+If the user does not provide an explicit numeric minute, do not guess one.
+Use get_current_workshop_stage instead.
 
 After receiving the tool result:
 - explain the current stage in plain English
@@ -114,9 +135,57 @@ async function runAgent(question: string): Promise<string> {
   //    whether/how to run them and feeds results back. That control is the job —
   //    it's why reliability is an engineering problem, not a prompting one.
   // ───────────────────────────────────────────────────────────────────────────
-  throw new Error(
-    `TODO(tiny-agent): implement the agent loop in runAgent() for: "${question}"`,
-  );
+  const maxSteps = 5;
+  let nextInput: unknown[] = [
+      {
+        role: "user",
+        content: question,
+      },
+    ]
+
+  let previousResponseId: string | undefined = undefined;  
+  let answer = "";
+  for (let step = 1; step < maxSteps; step++) {
+    console.log(`\nSTEP ${step} — CALLING MODEL...`);
+    
+    const res = await callModel(
+      nextInput,
+      previousResponseId,
+    );
+
+    console.log("MODEL RESPONSE:", JSON.stringify(res, null, 2));
+
+    const toolCalls = res.output.filter(isFunctionCallItem);
+    
+    if (toolCalls.length === 0) {
+      return extractOutputText(res) || "(No final text returned.)";
+    }
+
+    const toolCallOutputs = [];
+
+    for (const call of toolCalls) {
+      console.log(`\nMODEL REQUESTED TOOL CALL: ${call.name} with arguments: ${call.arguments}`);
+      const args = safeJsonParse(call.arguments);
+      
+      console.log("\nRUNNING TOOL...");
+      const output = await runTool(call.name, args);
+
+      console.log(`TOOL OUTPUT: ${output}`);
+      toolCallOutputs.push({
+        type: "function_call_output",
+        call_id: call.call_id,
+        output,
+      });
+    }
+
+    previousResponseId = res.id;
+    nextInput = toolCallOutputs;
+
+    answer = extractOutputText(res);
+  }
+
+  return answer || "No answer generated.";
+  
 }
 
 async function callModel(
@@ -204,9 +273,15 @@ async function runTool(name: string, args: unknown): Promise<string> {
   //    returns errors as DATA, not exceptions — so a bad argument degrades into a
   //    tool result the model can recover from, instead of crashing the loop.
   // ───────────────────────────────────────────────────────────────────────────
-  throw new Error(
-    `TODO(tiny-agent): implement runTool dispatch (model requested "${name}").`,
-  );
+  if (name === "get_workshop_stage") {
+    return getWorkshopStage(args);
+  }
+
+  if (name === "get_current_workshop_stage") {
+    return getCurrentWorkshopStage();
+  } else {
+    return JSON.stringify({ error: `Unknown tool: ${name}` });
+  }
 }
 
 function getWorkshopStage(args: unknown): string {
@@ -238,6 +313,103 @@ function getWorkshopStage(args: unknown): string {
     goal: stage.goal,
     why_it_matters: stage.whyItMatters,
   });
+}
+
+function getCurrentWorkshopStage(): string {
+  const now = new Date();
+  const timeParts = getTimeInZone(now, WORKSHOP_TIMEZONE);
+
+  if (!timeParts) {
+    return JSON.stringify({
+      error: `Invalid timezone: ${WORKSHOP_TIMEZONE}`,
+    });
+  }
+
+  const minute = timeParts.hour * 60 + timeParts.minute - WORKSHOP_START_HOUR * 60;
+
+  if (minute < 0) {
+    return JSON.stringify({
+      status: "before_start",
+      timezone: WORKSHOP_TIMEZONE,
+      start_hour: WORKSHOP_START_HOUR,
+      current_local_time: `${pad2(timeParts.hour)}:${pad2(timeParts.minute)}`,
+      minutes_until_start: Math.abs(minute),
+      message: "Workshop has not started yet.",
+    });
+  }
+
+  if (minute > WORKSHOP_DURATION_MINUTES) {
+    return JSON.stringify({
+      status: "finished",
+      timezone: WORKSHOP_TIMEZONE,
+      minute,
+      minutes_since_end: minute - WORKSHOP_DURATION_MINUTES,
+      stage: "Workshop finished",
+      goal: "Wrap up, answer questions, and point attendees to the repo.",
+      why_it_matters:
+        "The core concepts have already been covered, so the goal is to help attendees connect the material to their own products.",
+    });
+  }
+
+  const stage = workshopAgenda.find(
+    (item) => minute >= item.from && minute < item.to,
+  );
+
+  if (!stage) {
+    return JSON.stringify({
+      error: "Could not determine workshop stage.",
+      minute,
+    });
+  }
+
+  return JSON.stringify({
+    status: "in_progress",
+    timezone: WORKSHOP_TIMEZONE,
+    start_hour: WORKSHOP_START_HOUR,
+    minute,
+    stage: stage.name,
+    goal: stage.goal,
+    why_it_matters: stage.whyItMatters,
+  });
+}
+
+function getTimeInZone(date: Date, timeZone: string): { hour: number; minute: number } | null {
+  try {
+    const parts = new Intl.DateTimeFormat("en-GB", {
+      timeZone,
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    }).formatToParts(date);
+
+    const hourPart = parts.find((part) => part.type === "hour")?.value;
+    const minutePart = parts.find((part) => part.type === "minute")?.value;
+
+    if (!hourPart || !minutePart) {
+      return null;
+    }
+
+    return {
+      hour: Number(hourPart),
+      minute: Number(minutePart),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function parseStartHour(value: string | undefined): number {
+  const parsed = Number(value);
+
+  if (!Number.isInteger(parsed) || parsed < 0 || parsed > 23) {
+    return 9;
+  }
+
+  return parsed;
+}
+
+function pad2(n: number): string {
+  return String(n).padStart(2, "0");
 }
 
 function readMinute(args: unknown): number | null {
