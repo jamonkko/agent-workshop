@@ -1,4 +1,4 @@
-import { openai } from "@ai-sdk/openai";
+import { createOpenAI } from "@ai-sdk/openai";
 import { ToolLoopAgent, stepCountIs, type InferAgentUIMessage } from "ai";
 
 import { TRIAGE_SYSTEM_PROMPT } from "./prompt";
@@ -6,6 +6,14 @@ import { triageTools } from "./tools";
 
 // Easy to change: defaults to gpt-5-mini, override with OPENAI_MODEL.
 const MODEL = process.env.OPENAI_MODEL ?? "gpt-5-mini";
+
+const loggingFetch: typeof fetch = (input, init) => {
+  const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  console.log(`[triage] → openai  POST ${url}`);
+  return fetch(input, init);
+};
+
+const openai = createOpenAI({ fetch: loggingFetch });
 
 /**
  * The triage agent.
@@ -27,6 +35,12 @@ export const triageAgent = new ToolLoopAgent({
   instructions: TRIAGE_SYSTEM_PROMPT,
   tools: triageTools,
   stopWhen: stepCountIs(5),
+  onStepFinish(step) {
+    const calls = step.toolCalls.map((c) => c.toolName).join(", ") || "none";
+    console.log(
+      `[triage] step=${step.stepNumber} finish=${step.finishReason} tokens=${step.usage.totalTokens} tools=[${calls}]`,
+    );
+  },
 });
 
 /**

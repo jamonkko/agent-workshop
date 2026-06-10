@@ -106,6 +106,7 @@ export const searchProductDocs = tool({
     query: z.string().describe("Keywords describing the feature, page, or flow."),
   }),
   execute: async ({ query }) => {
+    console.log(`[triage] tool=searchProductDocs query="${query}"`);
     const q = query.toLowerCase();
     const matches = DOCS.filter((doc) =>
       doc.keywords.some((kw) => q.includes(kw)),
@@ -129,6 +130,7 @@ export const getRecentIncidents = tool({
     area: ProductArea,
   }),
   execute: async ({ area }) => {
+    console.log(`[triage] tool=getRecentIncidents area=${area}`);
     return { area, incidents: INCIDENTS[area] };
   },
 });
@@ -140,6 +142,7 @@ export const getComponentOwner = tool({
     area: ProductArea,
   }),
   execute: async ({ area }) => {
+    console.log(`[triage] tool=getComponentOwner area=${area}`);
     return { area, ownerTeam: OWNERS[area] };
   },
 });

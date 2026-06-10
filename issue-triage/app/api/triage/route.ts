@@ -19,9 +19,14 @@ import { triageAgent } from "@/lib/triage/agent";
 export async function POST(req: Request) {
   const { messages }: { messages: unknown[] } = await req.json();
 
-  return createAgentUIStreamResponse({
+  console.log(`[triage] ← browser  POST /api/triage messages=${messages.length}`);
+
+  const response = createAgentUIStreamResponse({
     agent: triageAgent,
     uiMessages: messages,
     abortSignal: req.signal,
   });
+
+  console.log("[triage] → browser  stream started");
+  return response;
 }
