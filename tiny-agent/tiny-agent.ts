@@ -1,3 +1,7 @@
+import dotenv from "dotenv";
+
+dotenv.config({ path: ".env.local" });
+
 type OutputTextContent = {
   type: "output_text";
   text: string;
